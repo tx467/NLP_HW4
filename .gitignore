@@ -1,0 +1,34 @@
+# Data and DB
+release/part-2/data/flight_database.db
+release/part-2/data/*.db
+
+# Model checkpoints / outputs
+release/part-1/out/
+release/part-1/out_augmented/
+release/part-2/checkpoints/
+**/*.pt
+**/*.safetensors
+**/*.bin
+
+# Logs
+release/part-1/*.log
+release/part-2/*.log
+
+# HF / wandb caches
+**/__pycache__/
+**/.ipynb_checkpoints/
+**/wandb/
+
+# Build / latex aux
+*.aux
+*.log
+*.out
+*.toc
+*.pdf
+!hw4.pdf
+!report_template/*.pdf
+
+# Local environment
+*.DS_Store
+.env
+.claude/

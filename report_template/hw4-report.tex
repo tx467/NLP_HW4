@@ -1,0 +1,187 @@
+\documentclass{article}
+
+\input{header}
+
+\title{CSCI 2590: Assignment 4}
+
+\author{Tianxiang Xu \\ tx467 \\ \url{https://github.com/tx467/NLP_HW4}}
+
+\date{}
+
+
+\colmfinalcopy
+\begin{document}
+\maketitle
+
+\section*{Q0. 1.}
+GitHub repository containing the code for both Part I and Part II: \url{https://github.com/tx467/NLP_HW4}.
+
+\section*{Q2. 1.}
+\paragraph{Transformation description.} The transformation is a stochastic, word-level corruption that combines WordNet synonym replacement with QWERTY keyboard-neighbor typos. The raw review is first tokenized with NLTK's \texttt{word\_tokenize}. Each token $t$ that is strictly alphabetic and has length greater than 2 is considered for transformation. A uniform random number $r \in [0, 1)$ is drawn per token, and three disjoint outcomes are possible:
+\begin{itemize}
+    \item $r < 0.20$: the token is replaced by a randomly chosen WordNet lemma drawn from the union of the lemmas across all synsets of $t$ (excluding $t$ itself and multi-word lemmas).
+    \item $0.20 \le r < 0.35$: one character of $t$ is replaced by a random adjacent key on a US-QWERTY keyboard (e.g., $a \to q / w / s / z$), preserving the original case.
+    \item $r \ge 0.35$: $t$ is left unchanged.
+\end{itemize}
+The resulting token list is reassembled with \texttt{TreebankWordDetokenizer} to keep punctuation spacing natural. Non-alphabetic tokens, short function words ($\le 2$ characters), and HTML tags from the IMDB corpus (e.g., \texttt{<br />}) are never modified, so sentence structure remains intact.
+
+\paragraph{Why this is reasonable.} Both effects arise naturally from real users: typos from fast typing on a physical keyboard, and synonym substitution from personal vocabulary or paraphrasing. A review like ``Titanic is the best movie I have ever seen.'' may plausibly be entered as ``Titanic is the best film I have evwr seen.'' The transformation preserves the sentiment label for the overwhelming majority of words; WordNet does occasionally produce odd synonyms, but at a 20\% replacement rate the global meaning of a review is still clearly recognizable by a human reader.
+
+\section*{Q3. 1}
+\textbf{Report \& Analysis}
+    \begin{itemize}
+        \item \textbf{Accuracy values.} The BERT model trained on the original data achieves 92.37\% on the original test set and 86.65\% on the transformed test set (a drop of 5.72 points). The model trained on the \emph{augmented} training set (original 25{,}000 examples + 5{,}000 random transformed copies) achieves 92.60\% on the original test set and 89.52\% on the transformed test set.
+
+        \item \textbf{(1) Did augmentation improve transformed-test performance?} Yes. Accuracy on the transformed test set rose from 86.65\% to 89.52\%, recovering roughly half of the original-to-transformed gap. \textbf{(2) Effect on original test accuracy.} Augmentation did \emph{not} hurt the original-test accuracy; it actually nudged it up by 0.23 points (92.37\% $\to$ 92.60\%), well within run-to-run variance but certainly not a degradation.
+
+        \item \textbf{Intuitive explanation.} Training on the corrupted copies exposes BERT's token embeddings and attention layers to noisy surface forms (typos, near-synonyms) during learning, so it stops relying on the exact spellings and vocabulary of the clean training distribution. In effect, this teaches the classifier that many superficially different token sequences encode the same sentiment, which is precisely the invariance the transformed test set probes. Because the transformed examples still carry the correct labels, the model can learn this invariance without sacrificing clean-domain accuracy; the extra data can even act as a mild regularizer, which likely explains the slight uptick on the original test set.
+
+        \item \textbf{Limitation.} Augmentation only helps against transformations that the model has actually seen during training. Here we specifically mixed in synonym-replacement and keyboard-typo noise, so the model is robust to \emph{those} perturbations, but it would still struggle on an unseen OOD shift such as negation insertion, sarcasm, a different genre (e.g., tweets instead of movie reviews), or adversarial paraphrase. In other words, this recipe buys robustness along a \emph{known} axis of distribution shift; it does not confer general out-of-distribution robustness, and scaling it requires anticipating every perturbation type in advance.
+    \end{itemize}
+
+\section*{Part II. Q4}
+
+\begin{table}[h!]
+\centering
+\begin{tabular}{lcc}
+\toprule
+Statistics Name & Train & Dev \\
+\midrule
+Number of examples & 4225 & 466 \\
+Mean sentence length & 10.96 & 10.91 \\
+Mean SQL query length & 60.90 & 58.90 \\
+Vocabulary size (natural language) & 868 & 444 \\
+Vocabulary size (SQL) & 644 & 393 \\
+\bottomrule
+\end{tabular}
+\caption{Data statistics before any pre-processing. Lengths and vocabularies are computed with whitespace tokenization over the raw \texttt{.nl}/\texttt{.sql} files.}
+\label{tab:data_stats_before}
+\end{table}
+
+\begin{table}[h!]
+\centering
+\begin{tabular}{lcc}
+\toprule
+\textbf{T5 fine-tuned model (google-t5/t5-small)} & Train & Dev \\
+\midrule
+Mean sentence length (encoder tokens, incl.\ EOS) & 18.10 & 18.07 \\
+Mean SQL query length (decoder tokens, incl.\ EOS) & 217.37 & 211.05 \\
+Unique NL sub-word types used & 792 & 466 \\
+Unique SQL sub-word types used & 556 & 396 \\
+Encoder max length (truncation threshold) & 256 & 256 \\
+Decoder max length (truncation threshold) & 512 & 512 \\
+Fraction of examples truncated at encoder & 0.0\% & 0.0\% \\
+Fraction of examples truncated at decoder & $<1\%$ & 0.0\% \\
+\bottomrule
+\end{tabular}
+\caption{Data statistics after pre-processing with the T5 sub-word tokenizer. The same T5TokenizerFast (vocab size 32{,}128) is applied to both encoder inputs and decoder targets. Sub-word fragmentation inflates the SQL length by roughly a factor of 3.5 relative to whitespace tokens because numeric literals, table/column identifiers (e.g.\ \texttt{airport\_service\_1}), and uppercase city names are broken into several pieces.}
+\label{tab:data_stats_after}
+\end{table}
+
+\newpage
+
+\section*{Q5}\label{sec:t5}
+
+\begin{table}[h!]
+\centering
+\begin{tabular}{p{3.5cm}p{10cm}}
+\toprule
+Design choice & Description \\
+\midrule
+Data processing & Natural-language questions are lower-cased as they appear in the data and fed to the encoder as-is (no prefix, no schema text). Ground-truth SQL queries are used verbatim with no normalization. Each SQL target has the T5 end-of-sequence token (\texttt{</s>}, id 1) appended if the tokenizer has not already done so. Encoder inputs are truncated at 256 sub-word tokens; decoder targets at 512 sub-word tokens (after accounting for the appended BOS). All padding uses \texttt{pad\_token\_id=0}; padded positions are masked out of the cross-entropy loss by the \texttt{decoder\_targets != 0} mask. \\
+Tokenization & Default \texttt{T5TokenizerFast} from the \texttt{google-t5/t5-small} checkpoint is used for both the encoder and the decoder. Using the same pretrained SentencePiece BPE tokenizer on both sides lets us reuse the pretrained embedding and LM-head weights without modification. Following the assignment guidance, the first extra-id sentinel \texttt{<extra\_id\_0>} (id 32099) is used as the decoder start-of-sequence token --- we prepend it to the shifted decoder input and seed generation with it. \\
+Architecture & Full fine-tuning of the pretrained \texttt{T5ForConditionalGeneration} (\texttt{t5-small}, 60M params): all encoder blocks, all decoder blocks, the shared embedding matrix, and the tied LM head are updated. No layer freezing. \\
+Hyperparameters & Optimizer: AdamW ($\beta=(0.9, 0.999)$, $\epsilon=10^{-8}$), weight-decay 0 on biases/LayerNorm and 0 elsewhere. Two-stage learning-rate schedule: phase 1 was 11 epochs of linear warmup-then-decay with peak LR $1\times 10^{-4}$ and 1 warmup epoch; phase 2 resumed from the best phase-1 checkpoint for 20 more epochs with linear decay from $5\times 10^{-5}$ and no warmup. Batch size 32 for training and evaluation. Dynamic padding per batch (no static padding). Decoding: greedy (\texttt{num\_beams}=1), \texttt{max\_length}=512. Early stopping on dev Record F1 with patience 6; total 31 epochs, best checkpoint at epoch 15 of phase 2 (26 overall). \\
+\bottomrule
+\end{tabular}
+\caption{Details of the best-performing T5 model configurations (fine-tuned).}
+\label{tab:t5_results_ft}
+\end{table}
+
+\section*{Q6. }
+\label{Q6}
+
+\paragraph{Quantitative Results:}
+\begin{table}[h!]
+\centering
+\begin{tabular}{lcc}
+  \toprule
+  System & Query EM & F1 score\\
+  \midrule
+  \multicolumn{3}{l}{\textbf{Dev Results}} \\
+  \midrule
+
+  \multicolumn{3}{l}{T5 fine-tuned} \\
+  Full model (AdamW, lr $1\!\to\!5\!\times\!10^{-5}$, bs 32, greedy) & 1.50 & 54.81 \\[5pt]
+  \ \ Variant: phase-1 only (11 ep, lr $1\!\times\!10^{-4}$)        & 0.43 & 34.44 \\
+  \ \ Variant: full model w/\ beam search, \texttt{num\_beams}=4    & 1.07 & 48.45 \\
+
+  \midrule
+  \multicolumn{3}{l}{\textbf{Test Results}} \\
+  \midrule
+  T5 fine-tuning (leaderboard submission) & -- & -- \\
+  \bottomrule
+\end{tabular}
+\caption{Development and test results. Query EM / F1 reported as percentages. Test-set numbers are scored on the hidden leaderboard. The beam-search variant uses the identical checkpoint as the full model --- beam-4 generated more fluent-looking SQL on average but slightly over-committed to shorter, higher-likelihood prefixes and hurt F1 on this dataset, so greedy was kept as the final decoder.}
+\label{tab:results}
+\end{table}
+
+
+\paragraph{Qualitative Error Analysis.}
+All statistics below are for the T5 fine-tuned model on the 466-example dev set. Categories are not mutually exclusive (e.g., a truncation error often also mismatches parentheses), so the counts should be read as prevalence, not a partition.
+
+\begin{table}[h!]
+  \centering
+  \begin{tabular}{p{2.2cm}p{3.5cm}p{4.2cm}p{3.5cm}}
+    \toprule
+    \textbf{Error Type}& \textbf{Example Of Error} & \textbf{Error Description} & \textbf{Statistics} \\
+    \midrule
+    Missing semantic constraint &
+    \textit{NL:} ``\emph{i'd like to fly from philadelphia to san francisco \textbf{through dallas}}''. \textit{Pred:} \texttt{SELECT flight\_id \ldots FROM flight, airport\_service, city \ldots WHERE \ldots \textbf{PHILADELPHIA \ldots SAN FRANCISCO}} (no \texttt{flight\_stop} join, no Dallas) &
+    The model produces syntactically valid SQL that covers only the most salient entities in the question (origin, destination) and silently omits non-headline constraints such as stop cities, dates, times of day, airline, or class of service. The query executes but returns a superset of the gold records. &
+    109/466 (23.4\%) dev queries execute successfully but yield the wrong record set; of these, 33/466 (7.1\%) over-generate by more than a factor of 2. \\
+    \midrule
+    Truncated / incomplete SQL &
+    \textit{NL:} ``\emph{please list all flights between boston and san francisco nonstop}''. \textit{Pred ends with:} \texttt{\ldots city\_1.city\_name = 'BOSTON'} (trailing clause, unmatched \texttt{AND(}, no closing paren) &
+    Greedy decoding emits an opening \texttt{AND(} for the nonstop/time filter but never closes the parenthesis before hitting EOS or the 512-token cap, producing SQLite \texttt{incomplete input} / \texttt{syntax error}. This is the dominant cause of the 35.2\% execution-error rate. &
+    58/466 (12.4\%) \texttt{incomplete input}, 53/466 (11.4\%) generic syntax errors, 88/466 (18.9\%) have mismatched parentheses. \\
+    \midrule
+    Schema hallucination &
+    \textit{Err:} \texttt{no such column: days\_1.days\_code} while the real column is \texttt{days\_1.day\_code} (or \texttt{days\_1.days\_code\_val}). &
+    The decoder copies the table alias pattern from training but pluralises/renames a column, or references a compound column (\texttt{airport\_service\_1.airport\_code\_val}) that does not exist in the schema. Because T5 never sees the schema, it has no way to ground to the real column set. &
+    46/466 (9.9\%) \texttt{no such column} errors. No \texttt{no such table} errors were observed. \\
+    \bottomrule
+  \end{tabular}
+  \caption{Qualitative error analysis on the dev set for the T5 fine-tuned model.}\label{tab:qualitative}
+\end{table}
+
+All three error classes point at the same underlying issue: the model is learning a \emph{template} (5-7 nested joins between \texttt{flight}, \texttt{airport\_service}, and \texttt{city}) that matches most point-to-point flight questions and is essentially filling in the two city names. It struggles to (a) add the auxiliary join blocks needed for stops / dates / times, (b) close the parentheses those extra blocks introduce before running out of budget, and (c) recall the exact column names of the rarer tables. Adding a small schema-grounding prefix to the encoder input and/or constrained decoding over the real schema vocabulary would plausibly address all three.
+
+\section*{Q7.}
+
+Model checkpoint (T5 fine-tuned, best dev-F1 epoch): \emph{\textcolor{gray}{<insert Google Drive link here before submission; the checkpoint is at \texttt{release/part-2/checkpoints/ft\_experiments/experiment/best.pt}, $\sim$240 MB>}}.
+
+\section*{Extra Credit: }
+Not attempted.
+
+\section*{AI Usage}
+
+\noindent\textbf{1. AI Tools Used} \\
+Claude Code (Anthropic Claude Opus, CLI interface). \\
+\hrulefill
+
+\noindent\textbf{2. How AI Was Used} \\
+Claude Code was used as a pair-programming assistant. Concretely: it scaffolded the Part-2 \texttt{T5Dataset}, \texttt{normal\_collate\_fn}, \texttt{test\_collate\_fn}, \texttt{eval\_epoch}, and \texttt{test\_inference} functions against the provided skeleton; drove log analysis (grep/awk over training logs, pickle-inspection of the dev records) for the Part-2 error categorization; suggested the initial typo+synonym Part-1 transformation recipe with QWERTY-neighbor probabilities; and drafted the first pass of this LaTeX write-up, which I then edited for voice and accuracy. All design choices (LR schedule, two-phase training, decoding strategy) were decided by me in response to observed dev-F1 trajectories. \\
+\hrulefill
+
+\noindent\textbf{3. Example Prompts / Interactions} \\
+\begin{itemize}
+  \item ``Complete \texttt{do\_train} in \texttt{main.py} using the provided optimizer / lr\_scheduler, following the standard HuggingFace fine-tuning loop.''
+  \item ``Run the dev predictions through the evaluator and categorize the generated SQL errors into (i) execution failure, (ii) executes but wrong records, (iii) missing constraint. Report counts.''
+  \item ``The dev F1 plateaued at 0.24 after 8 epochs with lr=1e-4, batch 32. Propose a resume recipe with a lower LR and justify why.''
+\end{itemize}
+
+\section*{Extra Credit: Vibe Jam user study}
+Not participating.
+
+\end{document}
