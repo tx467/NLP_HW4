@@ -44,6 +44,8 @@ def get_args():
     parser.add_argument('--test_batch_size', type=int, default=16)
     parser.add_argument('--max_gen_len', type=int, default=512)
     parser.add_argument('--num_beams', type=int, default=1)
+    parser.add_argument('--length_penalty', type=float, default=1.0)
+    parser.add_argument('--no_repeat_ngram_size', type=int, default=0)
     parser.add_argument('--resume', action='store_true', help="Resume from best checkpoint if it exists")
     parser.add_argument('--eval_only', action='store_true', help="Only run eval")
 
@@ -147,6 +149,8 @@ def _generate_sql(args, model, tokenizer, encoder_input, encoder_mask):
         num_beams=args.num_beams,
         do_sample=False,
         early_stopping=(args.num_beams > 1),
+        length_penalty=args.length_penalty,
+        no_repeat_ngram_size=args.no_repeat_ngram_size,
     )
     generated = model.generate(**gen_kwargs)
     sql_queries = []

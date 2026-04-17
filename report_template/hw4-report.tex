@@ -91,7 +91,7 @@ Design choice & Description \\
 Data processing & Natural-language questions are lower-cased as they appear in the data and fed to the encoder as-is (no prefix, no schema text). Ground-truth SQL queries are used verbatim with no normalization. Each SQL target has the T5 end-of-sequence token (\texttt{</s>}, id 1) appended if the tokenizer has not already done so. Encoder inputs are truncated at 256 sub-word tokens; decoder targets at 512 sub-word tokens (after accounting for the appended BOS). All padding uses \texttt{pad\_token\_id=0}; padded positions are masked out of the cross-entropy loss by the \texttt{decoder\_targets != 0} mask. \\
 Tokenization & Default \texttt{T5TokenizerFast} from the \texttt{google-t5/t5-small} checkpoint is used for both the encoder and the decoder. Using the same pretrained SentencePiece BPE tokenizer on both sides lets us reuse the pretrained embedding and LM-head weights without modification. Following the assignment guidance, the first extra-id sentinel \texttt{<extra\_id\_0>} (id 32099) is used as the decoder start-of-sequence token --- we prepend it to the shifted decoder input and seed generation with it. \\
 Architecture & Full fine-tuning of the pretrained \texttt{T5ForConditionalGeneration} (\texttt{t5-small}, 60M params): all encoder blocks, all decoder blocks, the shared embedding matrix, and the tied LM head are updated. No layer freezing. \\
-Hyperparameters & Optimizer: AdamW ($\beta=(0.9, 0.999)$, $\epsilon=10^{-8}$), weight-decay 0 on biases/LayerNorm and 0 elsewhere. Two-stage learning-rate schedule: phase 1 was 11 epochs of linear warmup-then-decay with peak LR $1\times 10^{-4}$ and 1 warmup epoch; phase 2 resumed from the best phase-1 checkpoint for 20 more epochs with linear decay from $5\times 10^{-5}$ and no warmup. Batch size 32 for training and evaluation. Dynamic padding per batch (no static padding). Decoding: greedy (\texttt{num\_beams}=1), \texttt{max\_length}=512. Early stopping on dev Record F1 with patience 6; total 31 epochs, best checkpoint at epoch 15 of phase 2 (26 overall). \\
+Hyperparameters & Optimizer: AdamW ($\beta=(0.9, 0.999)$, $\epsilon=10^{-8}$), weight-decay 0 on biases/LayerNorm and 0 elsewhere. Cosine learning-rate schedule with 2 epochs of linear warmup to a peak of $3\times 10^{-4}$, then cosine decay to 0 over the remaining epochs. Batch size 32 for training, 64 for evaluation. Dynamic padding per batch (no static padding). Decoding: greedy (\texttt{num\_beams}=1), \texttt{max\_length}=512. Early stopping on dev Record F1 with patience 10; best checkpoint reached at epoch 31 of a 50-epoch budget (training was halted when dev F1 had plateaued around 0.68). A shorter two-stage linear-decay run (lr $1\!\to\!5\!\times\!10^{-5}$, 31 total epochs, best at epoch 26) was tried first and reached only 54.8 dev F1 --- the single-phase cosine schedule with higher peak LR was the decisive change. \\
 \bottomrule
 \end{tabular}
 \caption{Details of the best-performing T5 model configurations (fine-tuned).}
@@ -112,9 +112,10 @@ Hyperparameters & Optimizer: AdamW ($\beta=(0.9, 0.999)$, $\epsilon=10^{-8}$), w
   \midrule
 
   \multicolumn{3}{l}{T5 fine-tuned} \\
-  Full model (AdamW, lr $1\!\to\!5\!\times\!10^{-5}$, bs 32, greedy) & 1.50 & 54.81 \\[5pt]
-  \ \ Variant: phase-1 only (11 ep, lr $1\!\times\!10^{-4}$)        & 0.43 & 34.44 \\
-  \ \ Variant: full model w/\ beam search, \texttt{num\_beams}=4    & 1.07 & 48.45 \\
+  Full model (AdamW, cosine lr peak $3\!\times\!10^{-4}$, bs 32, greedy)     & 1.72 & 67.84 \\[5pt]
+  \ \ Variant: two-phase linear schedule (lr $1\!\to\!5\!\times\!10^{-5}$)   & 1.50 & 54.81 \\
+  \ \ Variant: phase-1 only (11 ep, lr $1\!\times\!10^{-4}$)                  & 0.43 & 34.44 \\
+  \ \ Variant: full model w/\ beam search, \texttt{num\_beams}=4             & 1.07 & 48.73 \\
 
   \midrule
   \multicolumn{3}{l}{\textbf{Test Results}} \\
@@ -128,7 +129,7 @@ Hyperparameters & Optimizer: AdamW ($\beta=(0.9, 0.999)$, $\epsilon=10^{-8}$), w
 
 
 \paragraph{Qualitative Error Analysis.}
-All statistics below are for the T5 fine-tuned model on the 466-example dev set. Categories are not mutually exclusive (e.g., a truncation error often also mismatches parentheses), so the counts should be read as prevalence, not a partition.
+All statistics below are for the final T5 fine-tuned model (cosine schedule, lr peak $3\!\times\!10^{-4}$, best at epoch 31) on the 466-example dev set. Categories are not mutually exclusive (e.g., a truncation error often also mismatches parentheses), so the counts should be read as prevalence, not a partition.
 
 \begin{table}[h!]
   \centering
@@ -139,17 +140,17 @@ All statistics below are for the T5 fine-tuned model on the 466-example dev set.
     Missing semantic constraint &
     \textit{NL:} ``\emph{i'd like to fly from philadelphia to san francisco \textbf{through dallas}}''. \textit{Pred:} \texttt{SELECT flight\_id \ldots FROM flight, airport\_service, city \ldots WHERE \ldots \textbf{PHILADELPHIA \ldots SAN FRANCISCO}} (no \texttt{flight\_stop} join, no Dallas) &
     The model produces syntactically valid SQL that covers only the most salient entities in the question (origin, destination) and silently omits non-headline constraints such as stop cities, dates, times of day, airline, or class of service. The query executes but returns a superset of the gold records. &
-    109/466 (23.4\%) dev queries execute successfully but yield the wrong record set; of these, 33/466 (7.1\%) over-generate by more than a factor of 2. \\
+    56/466 (12.0\%) dev queries execute successfully but yield the wrong record set; of these, 11/466 (2.4\%) over-generate by more than a factor of 2. Relative to the earlier two-phase model, the retrained cosine-schedule model cut this error class roughly in half. \\
     \midrule
     Truncated / incomplete SQL &
     \textit{NL:} ``\emph{please list all flights between boston and san francisco nonstop}''. \textit{Pred ends with:} \texttt{\ldots city\_1.city\_name = 'BOSTON'} (trailing clause, unmatched \texttt{AND(}, no closing paren) &
     Greedy decoding emits an opening \texttt{AND(} for the nonstop/time filter but never closes the parenthesis before hitting EOS or the 512-token cap, producing SQLite \texttt{incomplete input} / \texttt{syntax error}. This is the dominant cause of the 35.2\% execution-error rate. &
-    58/466 (12.4\%) \texttt{incomplete input}, 53/466 (11.4\%) generic syntax errors, 88/466 (18.9\%) have mismatched parentheses. \\
+    39/466 (8.4\%) \texttt{incomplete input}, 39/466 (8.4\%) generic syntax errors, 51/466 (10.9\%) have mismatched parentheses. \\
     \midrule
     Schema hallucination &
     \textit{Err:} \texttt{no such column: days\_1.days\_code} while the real column is \texttt{days\_1.day\_code} (or \texttt{days\_1.days\_code\_val}). &
     The decoder copies the table alias pattern from training but pluralises/renames a column, or references a compound column (\texttt{airport\_service\_1.airport\_code\_val}) that does not exist in the schema. Because T5 never sees the schema, it has no way to ground to the real column set. &
-    46/466 (9.9\%) \texttt{no such column} errors. No \texttt{no such table} errors were observed. \\
+    40/466 (8.6\%) \texttt{no such column} errors. No \texttt{no such table} errors were observed. \\
     \bottomrule
   \end{tabular}
   \caption{Qualitative error analysis on the dev set for the T5 fine-tuned model.}\label{tab:qualitative}
@@ -159,7 +160,7 @@ All three error classes point at the same underlying issue: the model is learnin
 
 \section*{Q7.}
 
-Model checkpoint (T5 fine-tuned, best dev-F1 epoch): \emph{\textcolor{gray}{<insert Google Drive link here before submission; the checkpoint is at \texttt{release/part-2/checkpoints/ft\_experiments/experiment/best.pt}, $\sim$240 MB>}}.
+Model checkpoint (T5 fine-tuned, best dev-F1 epoch): \emph{\textcolor{gray}{<insert Google Drive link here before submission; the checkpoint is at \texttt{release/part-2/checkpoints/ft\_experiments/experiment\_v2/best.pt}, $\sim$240 MB>}}.
 
 \section*{Extra Credit: }
 Not attempted.
